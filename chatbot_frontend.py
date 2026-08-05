@@ -7,6 +7,8 @@ from chatbot_backend import (
     retrieve_thread,
     save_thread_title,
     get_thread_titles,
+    index_document,
+    reindex_thread,
 )
 
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
@@ -82,11 +84,19 @@ def add_files_to_thread(thread_id, uploaded_files):
             {"name": uf.name, "path": file_path}
         )
 
+        # RAG-index PDF/TXT/DOCX right away; CSVs are skipped internally
+        # and stay on the direct-preview path via the read_csv tool.
+        index_document(thread_id, file_path)
+
 
 def remove_file_from_thread(thread_id, file_name):
     st.session_state["thread_files"][thread_id] = [
         f for f in get_thread_files(thread_id) if f["name"] != file_name
     ]
+
+    # keep the RAG index in sync -- rebuild it from whatever's left
+    remaining_paths = [f["path"] for f in get_thread_files(thread_id)]
+    reindex_thread(thread_id, remaining_paths)
 
 
 # =====================================================
@@ -240,8 +250,12 @@ if prompt_submission:
 Attached files for this conversation:
 {file_list_text}
 
-If the user is asking anything about an attached document,
-use the read_document tool with the relevant file path.
+If the user asks about a PDF, TXT or DOCX file, call the read_document
+tool with a search query describing what they want to know -- it
+automatically searches everything attached to this conversation, you
+do not need to pass a file path.
+If the user asks about a CSV file, call the read_csv tool with the
+file's path from the list above.
 '''
 
     config = {"configurable": {"thread_id": current_thread}}
@@ -250,7 +264,10 @@ use the read_document tool with the relevant file path.
 
         def ai_stream():
             for chunk, _ in chatbot.stream(
-                {"messages": [HumanMessage(content=prompt)]},
+                {
+                    "messages": [HumanMessage(content=prompt)],
+                    "thread_id": current_thread,
+                },
                 config=config,
                 stream_mode="messages",
             ):
